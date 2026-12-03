@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>图遇 Tuyu · 多人实时地图社交</title>
+  <script>
+    // 高德 Web Key 的域名白名单不含 localhost（会返回 INVALID_USER_DOMAIN 导致地图脚本加载失败），
+    // 自动跳到等价的 127.0.0.1，保证地图正常显示。
+    if (location.hostname === 'localhost') {
+      location.replace(location.protocol + '//127.0.0.1' + (location.port ? ':' + location.port : '') + location.pathname + location.search + location.hash);
+    }
+  </script>
+  <script>
+    window._AMapSecurityConfig = {
+      securityJsCode: '59316781879710604bdfe01b30f45323',
+    };
+  </script>
+  <script src="https://webapi.amap.com/maps?v=2.0&key=489cc8f9ccaead60bed808feec5ed76b&plugin=AMap.HeatMap,AMap.Geolocation,AMap.Scale,AMap.ControlBar,AMap.Buildings"></script>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

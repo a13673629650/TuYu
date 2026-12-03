@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.env
+node_modules/
+dist/
+.vite/
+*.log
+.pgdata/
+.DS_Store
+AMAP_CAPABILITY_LIST.md
+capture_video.mjs
+make_video.py
+frontend/node_modules/
+backend/.env
