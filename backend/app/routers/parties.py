@@ -460,6 +460,7 @@ async def create_party(
     p = Party(
         type=payload.type,
         title=payload.title or f"{meta['name']}·{creator_name}发起",
+        description=(payload.description or "")[:500],
         poi_id=payload.poi_id or "",
         poi_name=payload.poi_name or (poi.name if poi else ""),
         lng=payload.lng if payload.lng is not None else (poi.lng if poi else 121.4737),

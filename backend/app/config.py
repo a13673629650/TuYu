@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     ALIYUN_SMS_TEMPLATE_CODE: str = ""
     ALIYUN_SMS_REGION_ID: str = "cn-hangzhou"
     SMS_DEMO_CODE: str = "123456"  # 演示模式固定验证码
+    FORCE_DEMO_CODE: bool = False  # 测试服强制假验证码：即使配了短信凭证也用固定码，界面常驻提示
 
     # 频道自动分裂：以发言位置为中心 radius 公里内在线人数 >= min 时自动派生新频道
     CHANNEL_SPLIT_RADIUS_KM: float = 5.0

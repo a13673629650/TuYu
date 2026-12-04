@@ -60,6 +60,12 @@
             <label>标题</label>
             <input v-model="form.title" :placeholder="currentType.desc" />
           </div>
+          <div class="form-row">
+            <label>拼局描述 <span class="label-hint">（选填，让队友更了解这局）</span></label>
+            <textarea v-model="form.description" class="desc-input" maxlength="500" rows="2"
+                      placeholder="例如：集合点在南门，AA 已订好包间，欢迎自带零食～"></textarea>
+            <div class="char-count">{{ form.description.length }}/500</div>
+          </div>
           <div class="form-row grid2">
             <div>
               <label>开启时间</label>
@@ -87,11 +93,9 @@
             </div>
           </div>
           <div class="form-row">
-            <label>关联场景点</label>
-            <select v-model="form.poi_id">
-              <option value="">不关联（默认人民广场）</option>
-              <option v-for="p in pois" :key="p.id" :value="p.id">{{ p.name }}</option>
-            </select>
+            <label>📍 拼局地点（地图搜索 / 定位）</label>
+            <LocationPicker v-model="form.poi_id" :center="[me.lng || 121.4737, me.lat || 31.2304]"
+                            @pick="onPickLocation" />
           </div>
           <div class="form-row smoke-row">
             <label>是否抽烟</label>
@@ -176,6 +180,7 @@
             </div>
             <span class="pc-smoke" :class="p.smoking ? 'yes' : 'no'">{{ p.smoking ? '🚬' : '🚭' }}</span>
           </div>
+          <div v-if="p.description" class="pc-desc">{{ p.description }}</div>
           <div class="pc-slot">
             <span class="pc-mode" :class="p.mode || 'realtime'">{{ modeMeta(p.mode).icon }} {{ modeMeta(p.mode).label.replace(/^\S+\s/, '') }}</span>
             <span class="pc-time">🕐 {{ slotText(p) }}</span>
@@ -233,7 +238,9 @@
           <div>{{ roomParty?.title }}</div>
           <span class="room-status">{{ roomParty?.status === 'full' ? '✅ 已成局' : `⏳ ${roomParty?.joined}/${roomParty?.capacity} 席` }}</span>
         </div>
+        <div v-if="roomParty?.description" class="room-desc">📝 {{ roomParty.description }}</div>
         <div class="room-actions">
+          <button class="room-share-btn" @click="$emit('share-party', roomParty)">🔗 分享到频道</button>
           <button class="room-leave-btn" @click="$emit('leave-room', activeRoomId)">🚪 退出房间</button>
           <button v-if="myRoomRole === 'member'" class="room-quit-btn" @click="$emit('quit-party', roomParty)">
             退出拼局{{ quitWarn(roomParty) ? '（将扣分）' : '' }}
@@ -447,6 +454,7 @@
 import { ref, reactive, computed, watch } from 'vue'
 import { PARTY_TYPES, PARTY_TYPE_MAP, SMOKING_FILTERS, PARTY_MODES, PARTY_MODE_MAP, DURATION_OPTIONS,
          GENDERS, ZODIACS, RESIDENTS, genderLabel, residentLabel, distanceKm } from '../config'
+import LocationPicker from './LocationPicker.vue'
 
 const props = defineProps({
   parties: { type: Array, default: () => [] },
@@ -458,11 +466,13 @@ const props = defineProps({
   applyEvents: { type: Array, default: () => [] },
   roomOccupants: { type: Array, default: () => [] },
   myRoomRole: { type: String, default: '' },
+  // 每次 +1 强制切回“我的房间”页：解决重复点同一个拼局时 activeRoomId 不变、watch 不触发
+  roomFocusTick: { type: Number, default: 0 },
 })
 const emit = defineEmits([
   'close', 'create', 'join', 'locate', 'toast', 'open-room', 'select-room',
   'send-room', 'approve', 'reject', 'edit-conditions', 'open-profile',
-  'leave-room', 'quit-party',
+  'leave-room', 'quit-party', 'share-party',
   'start-vote', 'cast-vote', 'kick-voter', 'arrive', 'verify',
 ])
 
@@ -492,10 +502,17 @@ function localNowPlus(h) {
   return d.toISOString().slice(0, 16)
 }
 const form = reactive({
-  type: 'food_combo', title: '', capacity: 4, aa_total: 180,
-  smoking: false, poi_id: '', extra: {}, conditions: blankConditions(),
+  type: 'food_combo', title: '', description: '', capacity: 4, aa_total: 180,
+  smoking: false, poi_id: '', poi_name: '', lng: null, lat: null,
+  extra: {}, conditions: blankConditions(),
   mode: 'realtime', startLocal: localNowPlus(1), duration_h: 2,
 })
+// 高德搜索/定位选点回填：poi_id 是高德 POI id（非场景点），坐标直接落到局上
+function onPickLocation(p) {
+  form.poi_name = p?.poi_name || ''
+  form.lng = p?.lng ?? null
+  form.lat = p?.lat ?? null
+}
 const editForm = reactive(blankConditions())
 
 const types = computed(() => props.types.length ? props.types : PARTY_TYPES)
@@ -668,7 +685,9 @@ function distText(m) {
 async function submit() {
   if (!form.title.trim()) { emit('toast', '请填写拼局标题'); return }
   const payload = {
-    type: form.type, title: form.title.trim(), poi_id: form.poi_id,
+    type: form.type, title: form.title.trim(), description: form.description.trim(), poi_id: form.poi_id,
+    poi_name: form.poi_name,
+    lng: form.lng, lat: form.lat,   // 高德选点坐标：优先于"我的定位"落到局上
     capacity: form.capacity, aa_total: Number(form.aa_total) || 0,
     smoking: form.smoking, extra: { ...form.extra },
     mode: form.mode, duration_h: form.duration_h,
@@ -681,6 +700,11 @@ async function submit() {
   if (ok) {
     showCreate.value = false
     form.title = ''
+    form.description = ''
+    form.poi_id = ''
+    form.poi_name = ''
+    form.lng = null
+    form.lat = null
     form.extra = {}
     form.conditions = blankConditions()
   }
@@ -736,4 +760,5 @@ watch(() => props.types, (ts) => {
 watch(() => props.activeRoomId, (id) => {
   if (id) mode.value = 'room'
 }, { immediate: true })
+watch(() => props.roomFocusTick, () => { mode.value = 'room' })
 </script>

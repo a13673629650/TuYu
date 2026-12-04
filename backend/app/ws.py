@@ -254,7 +254,44 @@ async def chat_ws(
                 })
 
             elif mtype == "heartbeat":
-                await manager.send_one(ws, {"type": "heartbeat", "payload": {}, "ts": time.time()})
+                # 心跳顺带回全量在线名单：客户端断线重连/漏收 presence 时能在 20s 内自愈，
+                # 否则会出现「对面明明在线，我这显示 1 人」的陈旧名单。
+                # 同时对齐身份/昵称/头像：连接建立时缓存的 user 是快照，
+                # 用户中途改资料（如完成学生认证）后别人看到的标签不会变。
+                if real_user:
+                    try:
+                        async with async_session() as s:
+                            fresh = await s.get(User, real_user.id)
+                        if fresh:
+                            changed = False
+                            for key, val in (
+                                ("nickname", fresh.nickname),
+                                ("avatar", fresh.avatar),
+                                ("identity", fresh.identity or "passersby"),
+                                ("school", fresh.school or ""),
+                                ("color", fresh.color or user.get("color")),
+                                ("lng", fresh.lng), ("lat", fresh.lat),
+                            ):
+                                if val is not None and user.get(key) != val:
+                                    user[key] = val
+                                    changed = True
+                            if changed:
+                                # 广播出去，让所有在线客户端立刻刷新头像标签
+                                await manager.broadcast(channel, {
+                                    "type": "presence",
+                                    "payload": {"action": "update", "user": user,
+                                                "members": manager.members(channel)},
+                                    "ts": time.time(),
+                                })
+                                for pid in [p for p, subs in manager.party_rooms.items() if ws in subs]:
+                                    await _broadcast_occupants(pid)
+                    except Exception:
+                        pass
+                await manager.send_one(ws, {
+                    "type": "heartbeat",
+                    "payload": {"members": manager.members(channel)},
+                    "ts": time.time(),
+                })
 
     except WebSocketDisconnect:
         pass

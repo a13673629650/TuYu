@@ -31,7 +31,9 @@ _ACTION = "SendSmsVerifyCode"        # 官方接口：发送短信验证码（�
 
 
 def is_demo_mode() -> bool:
-    """凭证齐全才走真实短信；缺任一即演示模式"""
+    """强制演示码开关优先；否则凭证齐全才走真实短信，缺任一即演示模式"""
+    if settings.FORCE_DEMO_CODE:
+        return True
     return not all([
         settings.ALIYUN_SMS_ACCESS_KEY_ID,
         settings.ALIYUN_SMS_ACCESS_KEY_SECRET,

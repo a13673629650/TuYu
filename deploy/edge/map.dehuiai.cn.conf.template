@@ -1,0 +1,122 @@
+# cert-name: dehuiai.cn
+# ============================================================
+# map.dehuiai.cn —— 图遇 TUYU（多人实时地图社交）
+#
+# 文件名就是域名：渲染时 ${DOMAIN} 被替换成 map.dehuiai.cn（见 entrypoint.sh）
+# ⚠️ 文件名必须一字不差，entrypoint.sh 用 basename 取域名。
+#
+# 【上面那行 cert-name 不是注释，是配置】
+#   本站点复用已有泛域名证书 *.dehuiai.cn，证书目录 /etc/letsencrypt/live/dehuiai.cn/。
+#   删掉它 → 回退成 live/map.dehuiai.cn/（不存在）→ nginx -t 失败 →
+#   网关起不来 → 同机 rag / mockmate / nl2sql 一起挂。
+#
+# 【路由模式：单域名同源，与 mockmate / bi 一致】
+#   tuyu-web 容器内的 nginx 已经把 /api/* 反代到 tuyu-api:8000、
+#   /ws/* 升级到 tuyu-api，网关只需把一切交给 tuyu-web:80，由它内部分流。
+#   ⚠️ 不要在这里再加 location /api/ { proxy_pass http://tuyu-api:8000; }：
+#      api 容器不在 edge 网络上，网关解析不到这个名字 → /api 全 502，
+#      而 web 内部那条路是好的，排查时极易误判成"后端挂了"。
+#
+# 【上游别名】tuyu-web —— 在 /opt/tuyu/deploy/docker-compose.prod.yml 里
+#   显式声明为 edge 网络别名，全局唯一。不要写 web / frontend：
+#   同机还有 rag / mockmate / nl2sql，Docker DNS 会挑错，请求就串站了。
+#
+# 【上游写成变量而不是写死主机名】
+#   首次上线顺序是"先有网关配置、后有 web 容器"。写死主机名时 nginx 在
+#   启动/nginx -t 阶段就要解析 tuyu-web，解析不到就是
+#     [emerg] host not found in upstream "tuyu-web"
+#   → 网关拒绝启动 → 同机所有站点一起 502。
+#   用 resolver + 变量后启动时不解析、运行时才解析：
+#     - 容器还没起 → 只有本站 502，其它站点不受影响
+#     - 容器换 IP → 最多 10 秒自动重新解析
+#
+# 【改完必须 restart，不是 reload】
+#   docker compose -f /opt/edge/docker-compose.yml restart gateway
+#   conf.d 里放的是 .template，要经 entrypoint 渲染成 .conf；
+#   nginx -s reload 不触发渲染，新站点根本不会被加载。
+#
+# 路由：
+#   /ws/  → tuyu-web:80（WebSocket 升级，实时聊天/拼局广播）
+#   /     → tuyu-web:80（静态 SPA + /api 反代 + /healthz）
+# ============================================================
+
+# WebSocket 升级用。conf.d/*.conf 被 include 在 http 块内，map 可以放这里。
+# 变量名带项目后缀：同机别的站点若也叫 $connection_upgrade，
+# nginx 会报 "duplicate map" 拒绝启动。
+map $http_upgrade $connection_upgrade_tuyu {
+    default upgrade;
+    ''      close;
+}
+
+# ---- HTTP：全量跳 HTTPS ----
+server {
+    listen 80;
+    server_name ${DOMAIN};
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+# ---- HTTPS：主入口 ----
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name ${DOMAIN};
+
+    ssl_certificate     /etc/letsencrypt/live/${CERT_NAME}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${CERT_NAME}/privkey.pem;
+
+    # 与同机其它站点保持完全一致的 TLS 参数
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;
+    ssl_prefer_server_ciphers off;
+    ssl_session_timeout 1d;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_tickets off;
+    ssl_stapling on;
+    ssl_stapling_verify on;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+
+    # 聊天/画像都是 JSON；地图截图之类的大文件不走这个站
+    client_max_body_size 8m;
+
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    set $tuyu_upstream "http://tuyu-web:80";
+
+    # ---------- WebSocket ----------
+    # 前端连 wss://map.dehuiai.cn/ws/chat?channel=...
+    # 这里必须保留 Upgrade 头，否则浏览器收到 400 后每 3 秒重连一次。
+    location /ws/ {
+        proxy_pass $tuyu_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade_tuyu;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # 长连接：短了会出现"实时状态时有时无"
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_buffering off;
+    }
+
+    # ---------- 其余全部交给 web ----------
+    location / {
+        proxy_pass $tuyu_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        # 后端审计日志能拿到真实客户端 IP 的唯一来源
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        add_header X-Accel-Buffering no;
+    }
+}

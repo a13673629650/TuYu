@@ -1,0 +1,40 @@
+{
+  "party_id": "77490da259c1486da1cb21db3e0ad1b2",
+  "users": {
+    "A": {
+      "id": "3712726e70794b619f2562f1aacb029d",
+      "token": "ea909b1ed3db43f3bf176cbca886ba24",
+      "nickname": "陈屿",
+      "avatar": "fox",
+      "lng": 113.6182,
+      "lat": 34.7518,
+      "identity": "student",
+      "school": "郑州大学",
+      "age": 24,
+      "gender": "male",
+      "zodiac": "天蝎座",
+      "resident": "longterm"
+    },
+    "B": {
+      "id": "95cd1e8d39fa4e7599140f385042cd1b",
+      "token": "e0f42e2746964014bf718434a7da119b",
+      "nickname": "小满",
+      "avatar": "cat",
+      "lng": 113.6342,
+      "lat": 34.7402,
+      "identity": "passersby",
+      "school": "",
+      "age": 22,
+      "gender": "female",
+      "zodiac": "双鱼座",
+      "resident": "local"
+    }
+  },
+  "party": {
+    "id": "77490da259c1486da1cb21db3e0ad1b2",
+    "title": "德化街·夜市拼桌",
+    "lng": 113.6262,
+    "lat": 34.7462,
+    "capacity": 2
+  }
+}

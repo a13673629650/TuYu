@@ -71,7 +71,10 @@ async def nearby_channels(lng: float, lat: float):
     log_call("AMap.Web.Channel.Gen", f"city={city or '未知'} landmarks={len(channels)}")
 
     # 3. 降级：没搜到地标就用城市名造通用频道，保证 UI 不空
-    if not channels:
+    #    这类占位频道要打上 degraded 标记 —— 前端不能拿它覆盖真实地标频道，
+    #    否则两个用户会各自落进「郑州·夜聊」这类占位频道，彼此收不到消息。
+    degraded = not channels
+    if degraded:
         base = city or "附近"
         channels = [
             {"id": f"{base}·夜聊", "name": f"{base}·夜聊", "center": [lng, lat], "radius": "附近"},
@@ -85,7 +88,8 @@ async def nearby_channels(lng: float, lat: float):
         ids = {c["id"] for c in channels}
         channels = [c for c in dynamic if c["id"] not in ids] + channels
 
-    return {"city": city, "channels": channels, "source": "amap" if city else "fallback"}
+    return {"city": city, "channels": channels, "source": "amap" if city else "fallback",
+            "degraded": degraded}
 
 
 @router.get("/dynamic")

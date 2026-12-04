@@ -3,7 +3,7 @@
     <!-- 顶栏 -->
     <header class="topbar">
       <div class="brand">
-        <div class="brand-logo">📍</div>
+        <div class="brand-logo"><BrandMark /></div>
         <div>
           <div class="brand-name">图遇</div>
           <div class="brand-sub">TUYU</div>
@@ -40,8 +40,9 @@
       <aside class="sidebar">
         <div class="sidebar-section">
           <div class="section-title">📡 附近频道</div>
-          <div v-for="ch in channels" :key="ch.id" class="channel-item"
+          <div v-for="(ch, ci) in channels" :key="ch.id" class="channel-item"
                :class="{ active: ch.id === channel }" @click="switchChannel(ch.id)">
+            <span class="ch-zone-dot" :style="{ background: channelColor(ci), boxShadow: `0 0 8px ${channelColor(ci)}` }"></span>
             <span class="ch-name">{{ ch.name }}</span>
             <span class="ch-dist">{{ ch.radius }}</span>
           </div>
@@ -49,6 +50,11 @@
 
         <div class="sidebar-section">
           <div class="section-title">🗺️ 场景图层</div>
+          <div class="layer-item" @click="toggleLayer('channels')">
+            <span class="swatch" style="background:#22D3EE;color:#22D3EE"></span>
+            <span class="layer-name">频道覆盖水纹</span>
+            <span class="toggle" :class="{ on: layers.channels }"></span>
+          </div>
           <div class="layer-item" @click="toggleLayer('heat')">
             <span class="swatch" style="background:#F472B6;color:#F472B6"></span>
             <span class="layer-name">实时人流热力</span>
@@ -105,24 +111,27 @@
       <!-- 地图 -->
       <MapCanvas ref="mapRef" :pois="pois" :members="members" :scene="rt.scene"
                  :layers="layers" :me="me" :parties="parties"
+                 :channels="channels" :active-channel="channel"
                  :room-members="roomBridgeMembers" :room-anchor="roomAnchor" :room-active="roomBridgeActive"
                  @open-chat="openChat" @join-queue="joinQueue" @route="routeTo"
                  @party-click="openPartiesAt" @amap-ready="onMapReady" @toast="toast" @log="addCapLog" />
 
       <!-- 聊天面板 -->
       <ChatPanel v-if="showChat" :messages="messages" :members="members" :channel="channel"
-                 :me="me" @send="sendChat" @close="showChat = false" />
+                 :me="me" :parties="parties" @send="sendChat" @close="showChat = false"
+                 @open-party="openRoom" @toast="toast" />
     </div>
 
     <!-- 拼局抽屉 -->
     <PartyPanel v-if="showParties" :parties="parties" :pois="pois" :types="partyTypes"
                 :me="me" :room-messages="roomMessages" :active-room-id="activeRoomId"
                 :apply-events="applyEvents" :room-occupants="roomOccupants" :my-room-role="myRoomRole"
+                :room-focus-tick="roomFocusTick"
                 @close="showParties = false" @create="createParty" @join="joinParty"
                 @locate="locateParty" @toast="toast" @open-room="openRoom" @select-room="selectRoom"
                 @send-room="sendRoom" @approve="approveMember" @reject="rejectMember"
                 @edit-conditions="editConditions" @open-profile="showProfile = true"
-                @leave-room="leaveRoom" @quit-party="quitParty"
+                @leave-room="leaveRoom" @quit-party="quitParty" @share-party="sharePartyToChannel"
                 @start-vote="startVote" @cast-vote="castVote" @kick-voter="kickVoter"
                 @arrive="markArrived" @verify="verifyArrival" />
 
@@ -270,7 +279,12 @@
             </button>
           </div>
         </div>
-        <div v-if="demoCode" class="verify-demo">🧪 演示模式验证码：<b>{{ demoCode }}</b>（未配置阿里云短信，未真实下发）</div>
+        <div v-if="demoMode" class="verify-demo test-tip">
+          🧪 当前为测试服，默认验证码 <b>{{ demoCode || '123456' }}</b>
+          <button class="verify-fill" @click="verifyCode = demoCode || '123456'">一键填入</button>
+          <div class="test-tip-sub">测试服不发送真实短信，输入该码或直接点“一键填入”即可完成体验</div>
+        </div>
+        <div v-else-if="demoCode" class="verify-demo">🧪 演示模式验证码：<b>{{ demoCode }}</b>（未配置阿里云短信，未真实下发）</div>
         <div v-if="verifyError" class="verify-error">{{ verifyError }}</div>
         <div class="modal-warn">游客可正常浏览、聊天；验证手机号后才能参加/发起拼局与赴约操作。</div>
         <div class="modal-actions">
@@ -307,14 +321,40 @@
         <div class="dm-body">
           <div v-if="!privateMsgs.length" class="dm-empty">打个招呼，开启对话 👋</div>
           <div v-for="m in privateMsgs" :key="m.id" class="dm-msg" :class="{ mine: m.mine }">
-            <span class="dm-bubble">{{ m.content }}</span>
+            <div v-if="m.type === 'party'" class="dm-party-card" @click="openPartyFromDm(m.extra.party_id)">
+              <div class="dpc-tag">🎯 拼局邀请 · 点击进房</div>
+              <div class="dpc-title">{{ m.extra.title }}</div>
+              <div class="dpc-meta">
+                <span v-if="m.extra.type_name">{{ m.extra.type_name }}</span>
+                <span v-if="m.extra.poi_name">📍{{ m.extra.poi_name }}</span>
+                <span>{{ m.extra.joined }}/{{ m.extra.capacity }} 席</span>
+              </div>
+              <div v-if="m.extra.description" class="dpc-desc">{{ m.extra.description }}</div>
+              <div class="dpc-actions">
+                <button @click.stop="openPartyFromDm(m.extra.party_id)">💬 进入房间</button>
+                <button @click.stop="copyPartyLink(m.extra.party_id)">🔗 复制链接</button>
+              </div>
+            </div>
+            <span v-else class="dm-bubble">{{ m.content }}</span>
           </div>
         </div>
         <div class="dm-input-row">
           <input v-model="privateDraft" class="input-box" placeholder="说点什么…" @keydown.enter="sendPrivate" />
           <button class="send-btn" @click="sendPrivate">➤</button>
         </div>
-        <div class="modal-warn">私聊在当前频道内广播，仅你与该成员可见彼此的招呼语。</div>
+        <div class="dm-tools">
+          <button class="tool-btn" @click="showDmShare = !showDmShare">🎯 分享拼局给 TA</button>
+        </div>
+        <div v-if="showDmShare" class="share-picker dm-share-picker">
+          <div class="share-picker-head">选择要私享给 {{ privateChat.nickname }} 的拼局 <button @click="showDmShare = false">×</button></div>
+          <div v-if="!shareableDm.length" class="share-empty">你还没有参与的拼局，先去发起或加入一局</div>
+          <button v-for="p in shareableDm" :key="p.id" class="share-item" @click="sharePartyToDm(p)">
+            <span class="share-item-icon">{{ dmPartyIcon(p) }}</span>
+            <span class="share-item-title">{{ p.title }}</span>
+            <span class="share-item-slots">{{ p.joined }}/{{ p.capacity }}</span>
+          </button>
+        </div>
+        <div class="modal-warn">私聊在当前频道内广播，仅你与该成员可见彼此的招呼语；分享的拼局卡片 TA 也能在频道里点到。</div>
       </div>
     </div>
 
@@ -327,6 +367,7 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted, watch, nextTick } from 'vue'
+import BrandMark from './components/BrandMark.vue'
 import MapCanvas from './components/MapCanvas.vue'
 import ChatPanel from './components/ChatPanel.vue'
 import CapabilityDrawer from './components/CapabilityDrawer.vue'
@@ -334,7 +375,7 @@ import PartyPanel from './components/PartyPanel.vue'
 import NotificationCenter from './components/NotificationCenter.vue'
 import { useRealtime } from './composables/useRealtime'
 import { useApi, setSessionToken, getSessionToken } from './composables/useApi'
-import { AVATARS, AVATAR_NAMES, CHANNELS, GENDERS, ZODIACS, RESIDENTS, distanceKm } from './config'
+import { AVATARS, AVATAR_NAMES, CHANNELS, GENDERS, ZODIACS, RESIDENTS, distanceKm, channelColor } from './config'
 
 const api = useApi()
 const channel = ref(CHANNELS[0].id)
@@ -344,9 +385,11 @@ const cityName = ref('上海')          // 当前定位城市，频道/场景随
 const me = ref({ id: 'me', nickname: '我', avatar: 'fox', color: '#22D3EE' })
 const rt = useRealtime(channel, me)
 
-const layers = reactive({ heat: true, roles: true, scenic: true, food: true, mall: true, parking: true, building: true, parties: true })
+const layers = reactive({ heat: true, roles: true, scenic: true, food: true, mall: true, parking: true, building: true, parties: true, channels: true })
 const showCaps = ref(false)
 const showParties = ref(false)
+// 地图点拼局图标时自增，强制右侧抽屉切到“我的房间”页
+const roomFocusTick = ref(0)
 const showProfile = ref(false)
 const showNotif = ref(false)
 const showChat = ref(true)
@@ -401,6 +444,7 @@ const verifyPhone = ref('')
 const verifyCode = ref('')
 const verifyCountdown = ref(0)
 const demoCode = ref('')
+const demoMode = ref(false)          // 测试服假验证码模式：常驻提示默认验证码
 const verifyError = ref('')
 const verifying = ref(false)
 let verifyTimer = null
@@ -411,6 +455,8 @@ async function refreshAuthStatus() {
     const s = await api.authStatus()
     phoneVerified.value = !!s.phone_verified
     phoneMasked.value = s.phone_masked || ''
+    demoMode.value = !!s.demo_mode
+    if (s.demo_code) demoCode.value = s.demo_code
     return s
   } catch (e) { return null }
 }
@@ -419,7 +465,8 @@ function openVerify(action = null) {
   pendingAction = action
   verifyError.value = ''
   verifyCode.value = ''
-  demoCode.value = ''
+  // 测试服假验证码：弹窗打开即常驻默认码，无需先点“获取验证码”
+  demoCode.value = demoMode.value ? (demoCode.value || '123456') : ''
   showVerify.value = true
 }
 function closeVerify() {
@@ -623,6 +670,20 @@ onMounted(async () => {
   }
   // 5. 连 WebSocket（连接带令牌，服务端用真实身份关联位置与房间）
   rt.connect()
+
+  // 6. 分享链接落地：?party=<id> 自动打开对应拼局房间
+  try {
+    const shareId = new URLSearchParams(location.search).get('party')
+    if (shareId) {
+      const target = parties.value.find(p => p.id === shareId)
+      if (target) {
+        openRoom(shareId)
+        toast(`已从分享链接进入「${target.title}」`)
+      } else {
+        toast('分享的拼局不存在或已取消')
+      }
+    }
+  } catch (e) {}
 })
 
 // 实时拼局变更 → 局部刷新列表
@@ -688,14 +749,24 @@ watch(() => rt.locationEvent.value, (ev) => {
 })
 
 // 房间在线占用者 / 我在房间的身份（模板自动解包）
-const roomOccupants = computed(() => rt.roomOccupants.value)
+// 后端按 WebSocket 连接推送占用者，同一用户多端/重连会重复出现 → 这里按用户 id 去重
+const roomOccupants = computed(() => {
+  const seen = new Set()
+  const out = []
+  for (const o of rt.roomOccupants.value) {
+    if (!o?.id || seen.has(o.id)) continue
+    seen.add(o.id)
+    out.push(o)
+  }
+  return out
+})
 const myRoomRole = computed(() => rt.myRoomRole.value)
 
 // 金色拱桥：每个房间成员连到「拼局地点」，成员之间不连线。
 // 仅当我在房间里（非路人）才渲染；坐标优先用频道实时 members（跟随移动），否则回退到房间快照。
 const roomBridgeMembers = computed(() => {
   if (!activeRoomId.value || !rt.myRoomRole.value || rt.myRoomRole.value === 'passerby') return []
-  return rt.roomOccupants.value
+  return roomOccupants.value
     .filter(o => o.role === 'member' && (o.lng || o.lat))
     .map(o => {
       const live = members.value.find(m => m.id === o.id)
@@ -786,11 +857,15 @@ function switchChannel(id) {
   toast('已切换到 ' + id)
 }
 
-function sendChat(content) {
+function sendChat(content, opts = {}) {
   if (!rt.connected.value) { toast('未连接，稍候重试'); return }
   // 发言前同步一次自身坐标，保证后端 chat 消息带的位置快照=我头顶的位置
   if (me.value.lng && me.value.lat) rt.sendLocation(me.value.lng, me.value.lat)
-  rt.sendChat(content)
+  if (opts.msg_type === 'party_share') {
+    rt.sendChat(content, opts.extra || {}, 'party_share')
+  } else {
+    rt.sendChat(content)
+  }
   // 气泡由 chatBubble watch 统一驱动（定位到发言者自己头顶），这里不再手动弹到别人头上
 }
 
@@ -820,6 +895,46 @@ watch(() => rt.channelNew.value, (ev) => {
 })
 
 const privateMsgs = ref([])
+const showDmShare = ref(false)
+// 私聊可分享：我发起或参与的、未取消的拼局（与频道分享同一套筛选）
+const shareableDm = computed(() => parties.value.filter(p =>
+  p.status !== 'cancelled' && (p.creator_id === me.value.id || (p.members || []).some(m => m.user_id === me.value.id))
+))
+function dmPartyIcon(p) { return (partyTypes.value.find(t => t.type === p.type) || {}).icon || '🎯' }
+
+// 私聊分享：窗口内出卡片，同时在频道发一条 @对方的 party_share，TA 点卡片即可进房
+function sharePartyToDm(p) {
+  if (!p?.id || !privateChat.value) return
+  showDmShare.value = false
+  const typeName = (partyTypes.value.find(t => t.type === p.type) || {}).name || ''
+  const extra = {
+    party_id: p.id, title: p.title, type_name: typeName,
+    poi_name: p.poi_name || '', capacity: p.capacity, joined: p.joined,
+    description: (p.description || '').slice(0, 120),
+  }
+  privateMsgs.value.push({ id: Date.now(), type: 'party', extra, mine: true })
+  privateDraft.value = ''
+  if (!rt.connected.value) { toast('未连接，稍候重试'); return }
+  rt.sendChat(`@${privateChat.value.nickname} 🎯 分享拼局「${p.title}」`, extra, 'party_share')
+  toast(`已把「${p.title}」分享给 ${privateChat.value.nickname}`)
+}
+
+function openPartyFromDm(id) {
+  if (!id) return
+  privateChat.value = null
+  openRoom(id)
+}
+
+async function copyPartyLink(id) {
+  if (!id) return
+  const url = `${location.origin}${location.pathname}?party=${encodeURIComponent(id)}`
+  try {
+    await navigator.clipboard.writeText(url)
+    toast('拼局链接已复制，发给朋友即可直接进房')
+  } catch (e) {
+    toast('复制失败，链接：' + url)
+  }
+}
 // 私聊对象与我的实时距离（高德坐标算，对方移动时跟随刷新）
 const dmDistance = computed(() => {
   const p = privateChat.value
@@ -828,6 +943,7 @@ const dmDistance = computed(() => {
   const live = members.value.find(m => m.id === p.id) || p
   if (!live.lng || !live.lat) return ''
   const d = distanceKm({ lng: live.lng, lat: live.lat }, { lng: me.value.lng, lat: me.value.lat })
+  if (d == null) return ''
   return d < 1 ? `${Math.round(d * 1000)} m` : `${d.toFixed(1)} km`
 })
 function openChat(member) {
@@ -1009,6 +1125,22 @@ function sendRoom({ partyId, content }) {
   if (!rt.sendRoomChat(partyId, content)) toast('未连接，稍候重试')
 }
 
+// 房间内“分享到频道”：把拼局卡片发到当前聊天频道，并打开聊天面板
+function sharePartyToChannel(p) {
+  if (!p?.id) return
+  if (!rt.connected.value) { toast('未连接，稍候重试'); return }
+  const typeName = (partyTypes.value.find(t => t.type === p.type) || {}).name || ''
+  const extra = {
+    party_id: p.id, title: p.title, type_name: typeName,
+    poi_name: p.poi_name || '', capacity: p.capacity, joined: p.joined,
+    description: (p.description || '').slice(0, 120),
+  }
+  rt.sendChat(`🎯 分享拼局「${p.title}」`, extra, 'party_share')
+  showChat.value = true
+  showParties.value = false
+  toast(`已把「${p.title}」分享到频道`)
+}
+
 async function approveMember({ partyId, memberId }) {
   try {
     await api.approveMember(partyId, memberId)
@@ -1119,6 +1251,7 @@ async function saveProfile() {
 
 // 定位成功后：按新坐标刷新附近频道 + 真实场景 POI（业务随定位变的核心）
 let lastRefreshKey = ''
+let autoChannelSwitched = false   // 自动进最近频道只做一次，避免运行期反复重连 WS
 async function refreshByLocation(lng, lat) {
   // 约 1km 网格内不重复拉取，避免定位抖动导致反复调 API
   const key = `${lng.toFixed(2)},${lat.toFixed(2)}`
@@ -1127,12 +1260,23 @@ async function refreshByLocation(lng, lat) {
   // 1. 附近频道（真实地标生成），失败降级现有频道
   try {
     const out = await api.loadNearbyChannels(lng, lat)
-    if (out?.channels?.length) {
+    // 逆地理失败时后端会降级成「附近·夜聊」这类占位频道 —— 不能拿它覆盖真实地标频道，
+    // 否则两个用户的客户端会各自落进「附近」频道、彼此收不到消息，看起来像实时功能坏了。
+    const degraded = out?.degraded === true || String(out?.channels?.[0]?.id || '').startsWith('附近')
+    if (degraded) {
+      lastRefreshKey = ''   // 允许下次定位/重试时再拉一次真实地标
+      addCapLog('AMap.Web.Channel.Gen', '逆地理降级：保留当前真实地标频道')
+    }
+    if (out?.channels?.length && !degraded) {
       channels.value = out.channels
       cityName.value = out.city || cityName.value
       // 进来就在「离自己最近」的频道（自己的频道），不在默认上海频道发言
       const stillHere = out.channels.find(c => c.id === channel.value && c.id !== CHANNELS[0].id)
-      if (!stillHere) {
+      // ⚠️ 只在「首次定位 + 还没说过话 + 没进拼局房间」时自动切：
+      // switchChannel 会清空消息并重连 WS，运行期再切会让刚发的消息凭空消失、在线名单抖动。
+      const canAutoSwitch = !autoChannelSwitched && rt.messages.value.length === 0 && !activeRoomId.value
+      if (!stillHere && canAutoSwitch) {
+        autoChannelSwitched = true
         const nearest = [...out.channels].sort((a, b) => {
           const da = a.center ? distanceKm({ lng, lat }, { lng: a.center[0], lat: a.center[1] }) : Infinity
           const db = b.center ? distanceKm({ lng, lat }, { lng: b.center[0], lat: b.center[1] }) : Infinity
@@ -1145,7 +1289,9 @@ async function refreshByLocation(lng, lat) {
       }
       addCapLog('AMap.Web.Channel.Gen', `${cityName.value} · ${out.channels.length} 个附近频道`)
     }
-  } catch (e) {}
+  } catch (e) {
+    lastRefreshKey = ''   // 请求失败也允许重试，否则一次抖动就永久停在默认频道
+  }
   // 2. 真实周边场景，失败 useApi 内部已降级种子平移
   try {
     const list = await api.loadNearbyPOIs(lng, lat)
@@ -1245,9 +1391,15 @@ function locateParty(p) {
   }
 }
 
-function openPartiesAt() {
+// 点地图上的拼局图标：直接把右侧抽屉切到该拼局的房间，并让地图聚焦过去
+function openPartiesAt(p) {
   showParties.value = true
+  roomFocusTick.value++
   api.loadParties().catch(() => {})
+  if (p?.id) {
+    locateParty(p)
+    nextTick(() => selectRoom(p.id))
+  }
 }
 
 async function toggleCaps() {

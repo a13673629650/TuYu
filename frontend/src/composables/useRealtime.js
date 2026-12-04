@@ -27,6 +27,11 @@ export function useRealtime(channel, me) {
   let ws = null
   let heartbeat = null
   let reconnectTimer = null
+  let manualClose = false   // 主动切换频道/卸载时的关闭，不应触发自动重连（否则会多开一条连接）
+  // 连接代际：close() 的 onclose 是异步的，仅靠 manualClose 布尔量会被下一次 connect()
+  // 立刻改回 false，导致旧连接的回调又排一次重连 —— 结果同一用户存在两条 WS，广播重复。
+  let wsGen = 0
+  let lastSeen = 0   // 最近一次收到服务端消息的时间（假死检测用）
 
   function pushEvent(type, payload) {
     events.value.unshift({ type, payload, ts: Date.now() })
@@ -34,10 +39,13 @@ export function useRealtime(channel, me) {
   }
 
   function connect() {
+    manualClose = false
+    const gen = ++wsGen
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
     const host = API_BASE ? new URL(API_BASE, location.href).host : location.host
     const token = getSessionToken()
     const url = `${proto}//${host}/ws/chat?channel=${encodeURIComponent(channel.value)}&nickname=${encodeURIComponent(me.value.nickname)}&avatar=${me.value.avatar}${token ? '&token=' + encodeURIComponent(token) : ''}`
+    window.__wsUrl = url   // 调试句柄：用于对照两个客户端实际订阅的频道
 
     try {
       ws = new WebSocket(url)
@@ -47,26 +55,47 @@ export function useRealtime(channel, me) {
     }
 
     ws.onopen = () => {
+      if (gen !== wsGen) return
       connected.value = true
+      lastSeen = Date.now()
       pushEvent('connected', { channel: channel.value })
+      clearInterval(heartbeat)
       heartbeat = setInterval(() => {
-        if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'heartbeat' }))
+        if (!ws || ws.readyState !== 1) return
+        // 假死检测：浏览器休眠/切后台后 WS 可能半死（不报错但收不到包），
+        // 只靠 onclose 永远等不到。超过 45s 没收到任何消息就主动重连。
+        if (Date.now() - lastSeen > 45000) {
+          lastSeen = Date.now()
+          try { ws.close() } catch (e) {}
+          wsGen++
+          connect()
+          return
+        }
+        ws.send(JSON.stringify({ type: 'heartbeat' }))
       }, 20000)
+      // 连上后立刻对一次名单，不必等 20s 的常态心跳
+      setTimeout(() => {
+        if (gen === wsGen && ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'heartbeat' }))
+      }, 400)
     }
 
     ws.onmessage = (e) => {
+      if (gen !== wsGen) return
+      lastSeen = Date.now()
       let msg
       try { msg = JSON.parse(e.data) } catch { return }
       handle(msg)
     }
 
     ws.onclose = () => {
+      if (gen !== wsGen) return    // 已被新连接取代，静默退出
       connected.value = false
       clearInterval(heartbeat)
-      scheduleReconnect()
+      if (!manualClose) scheduleReconnect()
     }
 
     ws.onerror = () => {
+      if (gen !== wsGen) return
       connected.value = false
     }
   }
@@ -76,6 +105,10 @@ export function useRealtime(channel, me) {
     switch (msg.type) {
       case 'hello':
         members.value = p.members || []
+        break
+      case 'heartbeat':
+        // 心跳回包带全量名单，用于纠正漏收 presence 造成的陈旧在线数
+        if (p.members) members.value = p.members
         break
       case 'presence':
         members.value = p.members || []
@@ -146,9 +179,11 @@ export function useRealtime(channel, me) {
     }
   }
 
-  function sendChat(content, extra = {}) {
+  // msgType 可显式指定（如 party_share 分享拼局卡片）；不传则按 extra 推断，兼容旧调用
+  function sendChat(content, extra = {}, msgType = '') {
     if (!ws || ws.readyState !== 1) return false
-    ws.send(JSON.stringify({ type: 'chat', content, extra, msg_type: extra.location ? 'location' : 'text' }))
+    const type = msgType || (extra.location ? 'location' : 'text')
+    ws.send(JSON.stringify({ type: 'chat', content, extra, msg_type: type }))
     return true
   }
 
@@ -178,15 +213,18 @@ export function useRealtime(channel, me) {
 
   function switchChannel(newChannel) {
     channel.value = newChannel
-    if (ws) { ws.close(); ws = null }
+    wsGen++                    // 旧连接的所有回调立刻失效
+    if (ws) { manualClose = true; ws.close(); ws = null }
     messages.value = []
     members.value = []
     connect()
   }
 
   onUnmounted(() => {
+    wsGen++
     clearInterval(heartbeat)
     clearTimeout(reconnectTimer)
+    manualClose = true
     if (ws) ws.close()
   })
 

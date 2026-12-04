@@ -1,0 +1,9 @@
+# 密钥不进镜像：容器靠 compose 的环境变量注入
+.env
+.env.*
+*.log
+*.pyc
+__pycache__/
+.pytest_cache/
+.venv/
+venv/

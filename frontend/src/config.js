@@ -73,6 +73,19 @@ export const RESIDENTS = [
 export const genderLabel = (v) => ({ male: '男', female: '女', secret: '保密' }[v] || '保密')
 export const residentLabel = (v) => ({ local: '本地', tourist: '游客', longterm: '长居' }[v] || '未填')
 
+// 频道覆盖水纹配色：不同频道不同颜色，半透明叠加允许区域部分重叠
+export const CHANNEL_COLORS = ['#22D3EE', '#A78BFA', '#F472B6', '#FBBF24', '#34D399', '#60A5FA', '#FB923C']
+export function channelColor(i) { return CHANNEL_COLORS[i % CHANNEL_COLORS.length] }
+
+// 频道半径文案 -> 米数（覆盖圆真实半径）。"320m"/"1.2km"/"5km" -> 320/1200/5000
+export function channelRadiusMeters(radius) {
+  const s = String(radius || '').trim()
+  const m = s.match(/^([\d.]+)\s*(km|m)$/i)
+  if (!m) return 800   // "附近" 等占位：给一个合理默认覆盖
+  const v = parseFloat(m[1]) || 0
+  return Math.max(200, m[2].toLowerCase() === 'km' ? v * 1000 : v)
+}
+
 // 好友距离：Haversine（公里）
 export function distanceKm(a, b) {
   if (!a || !b || !a.lng || !a.lat || !b.lng || !b.lat) return null
@@ -80,5 +93,6 @@ export function distanceKm(a, b) {
   const rad = d => d * Math.PI / 180
   const dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng)
   const s = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2
-  return (R * 2 * Math.asin(Math.sqrt(s))).toFixed(2)
+  // 返回 number（不是字符串），调用方才能安全 toFixed / 比较大小
+  return Math.round(R * 2 * Math.asin(Math.sqrt(s)) * 1000) / 1000
 }

@@ -25,6 +25,15 @@ async def join(payload: UserJoin, session: AsyncSession = Depends(get_session)):
     idx = random.randint(0, 3)
     # 空画像用户允许首次自由填写（不启动冷却）；已带画像则视为已确立，改动走冷却
     has_profile = bool(payload.age or payload.gender or payload.zodiac or payload.resident)
+    # 身份标签保留建号时选的（学生需带学校，否则回落路人甲）：
+    # 否则首次进入选的标签会被默认值吞掉，用户还得再走一遍 30s 冷却去改资料。
+    ident = (payload.identity or "").strip().lower()
+    school = (payload.school or "").strip()
+    if ident == "student" and school:
+        identity, school_verified = "student", True
+    else:
+        identity, school_verified = "passersby", False
+        school = ""
     user = User(
         id=uuid.uuid4().hex,
         token=uuid.uuid4().hex,      # 服务端签发，前端无法伪造
@@ -38,7 +47,9 @@ async def join(payload: UserJoin, session: AsyncSession = Depends(get_session)):
         gender=payload.gender or "",
         zodiac=payload.zodiac or "",
         resident=payload.resident or "",
-        identity="passersby",   # 默认路人甲：进来自带标签，学生需手动改
+        identity=identity,
+        school=school,
+        school_verified=school_verified,
         profile_updated_at=datetime.now() if has_profile else None,
     )
     session.add(user)

@@ -83,6 +83,7 @@ async def party_out(session: AsyncSession, p: Party) -> dict:
     pending_rows = [m for m in rows if (m.status or "") == "pending"]
     return {
         "id": p.id, "type": p.type, "title": p.title,
+        "description": getattr(p, "description", "") or "",
         "poi_id": p.poi_id, "poi_name": p.poi_name, "lng": p.lng, "lat": p.lat,
         "creator_id": p.creator_id, "creator_name": p.creator_name, "creator_avatar": p.creator_avatar,
         "capacity": p.capacity, "joined": p.joined,

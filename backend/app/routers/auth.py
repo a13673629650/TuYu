@@ -156,13 +156,16 @@ async def auth_status(
 ):
     """查当前用户手机验证状态（前端启动时决定是否拦截敏感操作）"""
     actor = await lookup_actor(x_token, session)
+    demo = is_demo_mode()
     if not actor:
-        return {"phone_verified": False, "phone_masked": "", "demo_mode": is_demo_mode(), "user": None}
+        return {"phone_verified": False, "phone_masked": "", "demo_mode": demo,
+                "demo_code": settings.SMS_DEMO_CODE if demo else "", "user": None}
     from ..schemas import UserSelf
     phone = actor.phone or ""
     return {
         "phone_verified": bool(actor.phone_verified),
         "phone_masked": _mask(phone) if phone else "",
-        "demo_mode": is_demo_mode(),
+        "demo_mode": demo,
+        "demo_code": settings.SMS_DEMO_CODE if demo else "",
         "user": UserSelf.model_validate(actor).model_dump(),
     }

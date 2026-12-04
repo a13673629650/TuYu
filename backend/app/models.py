@@ -123,6 +123,7 @@ class Party(Base):
     id = Column(String, primary_key=True, default=_uid)
     type = Column(String(32), nullable=False, index=True)
     title = Column(String(128), nullable=False)
+    description = Column(Text, default="")       # 发起人自定义拼局描述（补充说明/集合点/注意事项）
     poi_id = Column(String(64), default="", index=True)
     poi_name = Column(String(128), default="")
     lng = Column(Float, default=121.4737)

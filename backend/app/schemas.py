@@ -13,6 +13,8 @@ class UserJoin(BaseModel):
     gender: Optional[str] = ""
     zodiac: Optional[str] = ""
     resident: Optional[str] = ""
+    identity: Optional[str] = "passersby"   # student 学生 / passersby 路人甲（建号时即可选定）
+    school: Optional[str] = ""             # 学生身份必填学校，否则回落路人甲
 
 
 class UserProfileUpdate(BaseModel):
@@ -133,6 +135,7 @@ class PartyConditions(BaseModel):
 class PartyCreate(BaseModel):
     type: str
     title: Optional[str] = None
+    description: Optional[str] = ""             # 自定义拼局描述（最多 500 字）
     poi_id: Optional[str] = ""
     poi_name: Optional[str] = ""
     lng: Optional[float] = None
@@ -169,6 +172,7 @@ class PartyOut(BaseModel):
     id: str
     type: str
     title: str
+    description: str = ""
     poi_id: str = ""
     poi_name: str = ""
     lng: float

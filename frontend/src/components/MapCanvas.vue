@@ -25,7 +25,8 @@
         <button class="sp-action" @click="onJoinQueue">取号排队</button>
       </template>
       <template v-else>
-        <div class="sp-row"><span>热度</span><span class="val">{{ activePOI.meta.heat }}</span></div>
+        <div class="sp-row"><span>实时热度</span><span class="val">{{ heatRange.text }}</span></div>
+        <div class="sp-row" v-if="heatRange.hasData"><span>人流评价</span><span class="val">{{ activePOI.meta.heat }}</span></div>
         <div class="sp-row"><span>客流</span><span class="val">{{ activePOI.meta.visit }}</span></div>
         <div class="sp-row"><span>标签</span><span class="val">{{ activePOI.meta.tag }}</span></div>
         <button class="sp-action" @click="onRouteTo">导航到这里</button>
@@ -37,15 +38,18 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted, onUnmounted, watch, h } from 'vue'
-import { AVATARS, AVATAR_NAMES, AVATAR_COLORS } from '../config'
+import { AVATARS, AVATAR_NAMES, AVATAR_COLORS, channelColor, channelRadiusMeters } from '../config'
 
 const props = defineProps({
   pois: { type: Array, default: () => [] },
   members: { type: Array, default: () => [] },
   scene: { type: Object, default: () => ({}) },
-  layers: { type: Object, default: () => ({ heat: true, roles: true, scenic: true, food: true, mall: true, parking: true, building: true, parties: true }) },
+  layers: { type: Object, default: () => ({ heat: true, roles: true, scenic: true, food: true, mall: true, parking: true, building: true, parties: true, channels: true }) },
   me: { type: Object, default: () => ({}) },
   parties: { type: Array, default: () => [] },
+  // 附近频道：每个频道在地图上画一个半透明覆盖圆（水纹），不同颜色、可重叠
+  channels: { type: Array, default: () => [] },
+  activeChannel: { type: String, default: '' },
   // 当前房间成员（仅我所属房间、member 角色），用于画金色拱桥连线
   roomMembers: { type: Array, default: () => [] },
   roomAnchor: { type: Object, default: null },  // 拼局地点坐标 { lng, lat, title }
@@ -54,22 +58,32 @@ const props = defineProps({
 const emit = defineEmits(['open-chat', 'join-queue', 'route', 'amap-ready', 'toast', 'log', 'party-click'])
 
 let map = null
+let mapResizeObserver = null
 let heatMap = null
+let bubbleInfo = null
 const poiMarkers = {}
 const roleMarkers = []
 const partyMarkers = {}
-const bridgeLines = []   // 房间成员金色拱桥连线
+const bridgeLines = []   // 房间成员金色拱桥连线（历史引用，保留兼容）
+const bridgeByMember = new Map()  // memberId -> { glow, line }：复用图层，只更新 path，避免每次坐标刷新重建导致掉绘
 const buildingLayers = []
+const channelCircles = []    // 频道覆盖水纹圆（含 2 圈扩散波纹），按频道 id 分组复用
+let channelRippleTimer = null
 
 const activePOI = ref(null)
 const popoverStyle = ref({})
 
-// 地图样式：默认标准彩色（对齐常见彩色地图），可切深色科技风；localStorage 记忆选择
+// 地图样式：默认深色科技风，可切回标准彩色；localStorage 记忆选择
+//
+// 为什么默认深色（不是审美偏好，是功能问题）：
+// 拼局成团时「成员 → 拼局地点」的金色拱桥用的是 #FFD97A 一带的金黄，
+// 而标准彩色底图的主干道本身就是金黄——线会完全融进路面，看起来像"没画出来"。
+// 深色底图才能让这条产品核心视觉真正可见。用户切过彩色会被记忆，不会被覆盖。
 const MAP_STYLES = [
   { key: 'normal', url: 'amap://styles/normal', icon: '🌈', label: '彩色' },
   { key: 'darkblue', url: 'amap://styles/darkblue', icon: '🌙', label: '深色' },
 ]
-const styleIndex = ref(0)
+const styleIndex = ref(1)
 try {
   const savedStyle = localStorage.getItem('map-pulse-mapstyle')
   const idx = MAP_STYLES.findIndex(s => s.key === savedStyle)
@@ -84,6 +98,23 @@ const busyLevel = computed(() => {
   if (p.available === '—') return '—'
   const ratio = p.available / p.total
   return ratio > 0.5 ? '宽松 🟢' : ratio > 0.2 ? '较满 🟡' : '紧张 🔴'
+})
+
+// 实时热度人数范围：按场景名匹配热力采样点（area），用采样点 weight 汇总估算在场人数区间。
+// 无匹配采样点时回退到静态热度文案（热门/爆满）。
+const heatRange = computed(() => {
+  const poi = activePOI.value
+  if (!poi) return { text: '—', hasData: false }
+  const name = (poi.name || '').replace(/平台|观景台|步行街/g, '')
+  const pts = (props.scene?.heat || []).filter(p => {
+    const area = (p.area || '').replace(/平台|观景台|步行街/g, '')
+    return name && area && (name.includes(area) || area.includes(name))
+  })
+  if (!pts.length) return { text: poi.meta?.heat || '—', hasData: false }
+  const sum = pts.reduce((a, p) => a + (Number(p.weight) || 0), 0)
+  const lo = Math.max(1, Math.round(sum * 0.85))
+  const hi = Math.round(sum * 1.15)
+  return { text: `约 ${lo}–${hi} 人`, hasData: true }
 })
 
 onMounted(() => {
@@ -116,8 +147,26 @@ function initMap() {
   emit('log', 'AMap.Map', `地图初始化 · 3D视角 · ${styleMeta.value.label}样式`)
   emit('amap-ready', map)
 
+  // 侧边抽屉开关/窗口缩放会改变容器尺寸，AMap 不会自己跟着重排 ——
+  // 不处理就会在容器变大后露出一条未绘制的白底。监听尺寸变化主动 resize。
+  try {
+    const el = document.getElementById('amap')
+    if (el && window.ResizeObserver) {
+      mapResizeObserver = new ResizeObserver(() => {
+        try { map && map.resize && map.resize() } catch (e) {}
+      })
+      mapResizeObserver.observe(el)
+    }
+  } catch (e) {}
+
+  // 'complete' 在地图每次重绘（尺寸变化、样式切换、缩放结束）后都会触发。
+  // 首次才做全量铺图层，否则 POI/头像 marker 会被重复 add，地图上出现重影。
+  let bootstrapped = false
   map.on('complete', () => {
+    if (bootstrapped) return
+    bootstrapped = true
     addBuildings()
+    refreshChannels()
     refreshPOIs()
     refreshRoles()
     refreshParties()
@@ -193,8 +242,13 @@ function refreshPOIs() {
   Object.values(poiMarkers).forEach(m => map.remove(m))
   for (const k in poiMarkers) delete poiMarkers[k]
 
+  // 同名地点只标注一次：周边检索会返回同一地标的多个分店/入口，全画出来会糊成一片
+  const seenPoi = new Set()
   props.pois.forEach(poi => {
     if (!props.layers[poi.category]) return
+    const key = poi.name
+    if (seenPoi.has(key)) return
+    seenPoi.add(key)
     const marker = new window.AMap.Marker({
       position: [poi.lng, poi.lat],
       title: poi.name,
@@ -234,19 +288,91 @@ function partyIcon(p) {
   </div>`
 }
 
+// 频道覆盖水纹：每个频道一个半透明填充圆 + 两圈向外扩散的波纹圆。
+// 不同频道分配不同颜色，半透明叠加 => 区域自然可部分重叠；中心点只对有 center 的频道画。
+function refreshChannels() {
+  if (!map) return
+  channelCircles.forEach(c => { try { map.remove(c) } catch (e) {} })
+  channelCircles.length = 0
+  if (channelRippleTimer) { clearInterval(channelRippleTimer); channelRippleTimer = null }
+  if (!props.layers.channels || !props.channels?.length) return
+
+  const AM = window.AMap
+  props.channels.forEach((ch, i) => {
+    if (!ch.center || ch.center.length < 2) return
+    const color = channelColor(i)
+    const center = [Number(ch.center[0]), Number(ch.center[1])]
+    if (!center[0] || !center[1]) return
+    const radius = channelRadiusMeters(ch.radius)
+    const active = props.activeChannel && ch.id === props.activeChannel
+
+    // 底层覆盖圆：填充低透明度，允许与其他频道重叠时透出彼此颜色
+    const area = new AM.Circle({
+      center, radius,
+      fillColor: color, fillOpacity: active ? 0.17 : 0.09,
+      strokeColor: color, strokeOpacity: active ? 0.9 : 0.45, strokeWeight: active ? 2.5 : 1.5,
+      strokeStyle: 'dashed', strokeDasharray: [6, 5], zIndex: 120,
+    })
+    map.add(area)
+    channelCircles.push(area)
+
+    // 两圈扩散波纹：半径在 0%~100% 循环，透明度随扩散衰减，做出"水纹"呼吸感
+    for (let k = 0; k < 2; k++) {
+      const ripple = new AM.Circle({
+        center, radius: 1,
+        fillColor: color, fillOpacity: 0,
+        strokeColor: color, strokeOpacity: 0.4, strokeWeight: 1.5, zIndex: 121,
+      })
+      map.add(ripple)
+      channelCircles.push(ripple)
+      ripple.__chRipple = { radius, phase: k * 0.5, color, active }
+    }
+
+    // 中心标签
+    const label = new AM.Marker({
+      position: center,
+      content: `<div class="ch-zone-label" style="--zc:${color}"><span class="czl-dot"></span>${ch.name || ''}</div>`,
+      offset: new AM.Pixel(-60, -12), zIndex: 130,
+    })
+    map.add(label)
+    channelCircles.push(label)
+  })
+
+  // 单一 timer 驱动所有波纹，避免每频道一个定时器
+  let t = 0
+  channelRippleTimer = setInterval(() => {
+    t = (t + 0.02) % 1
+    channelCircles.forEach(c => {
+      const rp = c.__chRipple
+      if (!rp) return
+      const p = (t + rp.phase) % 1
+      try {
+        c.setRadius(Math.max(1, rp.radius * p))
+        c.setOptions({ strokeOpacity: (rp.active ? 0.55 : 0.35) * (1 - p), strokeWeight: rp.active ? 2 : 1.2 })
+      } catch (e) {}
+    })
+  }, 60)
+  if (props.channels.length) emit('log', 'AMap.Circle', `频道覆盖水纹 · ${props.channels.length} 区 · 多色半透明可重叠`)
+}
+
 function refreshParties() {
   if (!map) return
   Object.values(partyMarkers).forEach(m => map.remove(m))
   for (const k in partyMarkers) delete partyMarkers[k]
   if (!props.layers.parties) return
 
-  props.parties.forEach((p, i) => {
+  // 已进房时只保留当前这一局：种子拼局都锚在用户附近，全画出来会挤成一团
+  const list = (props.roomActive && props.roomAnchor && props.roomAnchor.title)
+    ? props.parties.filter(p => p.title === props.roomAnchor.title)
+    : props.parties
+  list.forEach((p, i) => {
     const marker = new window.AMap.Marker({
       position: [p.lng, p.lat],
       title: p.title,
-      offset: new window.AMap.Pixel(-20, -20),
+      // 上移一截并压在人物头像之上：种子拼局与人头坐标很近，原来同锚点会被头像完全盖住且点不到
+      offset: new window.AMap.Pixel(-20, -58),
       content: partyIcon(p),
-      zIndex: 300 + i,
+      zIndex: 920 + i,
     })
     const open = () => emit('party-click', p)
     partyClickRegistry[p.id] = open
@@ -343,32 +469,50 @@ function archPath(a, b, lift = 0.18) {
 }
 
 // 每个房间成员 → 拼局地点 的金色拱桥（辐条式），成员之间不再连线
+// 图层按成员 id 复用：坐标刷新时只 setPath，不删了重建（重建会闪、且在部分渲染环境下会掉图）
 function refreshRoomBridges() {
   if (!map) return
-  bridgeLines.forEach(l => map.remove(l))
-  bridgeLines.length = 0
   const anchor = props.roomAnchor
-  if (!props.roomActive || !anchor || !anchor.lng || !anchor.lat) return
-  const ms = (props.roomMembers || []).filter(m => m.lng && m.lat)
-  if (!ms.length) return
-  const dest = [anchor.lng, anchor.lat]
+  const active = props.roomActive && anchor && anchor.lng && anchor.lat
+  const ms = active ? (props.roomMembers || []).filter(m => m.lng && m.lat) : []
+  const dest = active ? [anchor.lng, anchor.lat] : null
+  const alive = new Set()
+
   ms.forEach(m => {
     const a = [m.lng, m.lat]
-    if (Math.abs(a[0] - dest[0]) < 1e-7 && Math.abs(a[1] - dest[1]) < 1e-7) return // 人就在地点上，不画
-    // 底层柔光 + 上层金线，形成发光拱桥；zIndex 提到 900+ 避免被场景/拼局标记盖住
-    const glow = new window.AMap.Polyline({
-      path: archPath(a, dest), strokeColor: '#FBBF24', strokeWeight: 10,
-      strokeOpacity: 0.22, zIndex: 900,
-    })
-    const line = new window.AMap.Polyline({
-      path: archPath(a, dest), strokeColor: '#FFD97A', strokeWeight: 3,
-      strokeOpacity: 0.95, zIndex: 901, showDir: true,
-      dirColor: '#FFF0B8', lineJoin: 'round',
-    })
-    map.add([glow, line])
-    bridgeLines.push(glow, line)
+    if (dest && Math.abs(a[0] - dest[0]) < 1e-7 && Math.abs(a[1] - dest[1]) < 1e-7) return // 人就在地点上，不画
+    alive.add(m.id)
+    const path = dest ? archPath(a, dest) : null
+    let pair = bridgeByMember.get(m.id)
+    if (!pair) {
+      // 底层柔光 + 上层金线，形成发光拱桥；zIndex 提到 900+ 避免被场景/拼局标记盖住
+      const glow = new window.AMap.Polyline({
+        path, strokeColor: '#FBBF24', strokeWeight: 10,
+        strokeOpacity: 0.22, zIndex: 900,
+      })
+      const line = new window.AMap.Polyline({
+        path, strokeColor: '#FFD97A', strokeWeight: 3,
+        strokeOpacity: 0.95, zIndex: 901, showDir: true,
+        dirColor: '#FFF0B8', lineJoin: 'round',
+      })
+      map.add([glow, line])
+      pair = { glow, line }
+      bridgeByMember.set(m.id, pair)
+    } else if (path) {
+      pair.glow.setPath(path)
+      pair.line.setPath(path)
+    }
   })
-  if (bridgeLines.length) emit('log', 'AMap.Polyline', `成员→拼局地点拱桥 · ${ms.length} 成员 · ${bridgeLines.length / 2} 条`)
+
+  // 已离开房间 / 已在地点上的人 → 移除其连线
+  for (const [id, pair] of bridgeByMember) {
+    if (alive.has(id)) continue
+    map.remove(pair.glow)
+    map.remove(pair.line)
+    bridgeByMember.delete(id)
+  }
+
+  if (ms.length) emit('log', 'AMap.Polyline', `成员→拼局地点拱桥 · ${ms.length} 成员 · ${bridgeByMember.size} 条`)
 }
 
 function bubbleContent(msg) {
@@ -392,14 +536,23 @@ function showBubbleAt(member, content) {
   if (!map || !props.layers.roles) return
   const lng = member.lng || 121.4737
   const lat = member.lat || 31.2304
+  // 同屏只留一个气泡：新发言直接顶掉旧的，避免多个 InfoWindow 叠在一起挡住头像
+  closeBubble()
   const info = new window.AMap.InfoWindow({
     content: bubbleContent(content),
     offset: new window.AMap.Pixel(0, -40),
     closeButtonUrl: '',
   })
   info.open(map, [lng, lat])
+  bubbleInfo = info
   emit('log', 'AMap.InfoWindow', `气泡展示 · ${content.nickname}`)
-  setTimeout(() => info.close(), 12000)
+  setTimeout(() => { if (bubbleInfo === info) closeBubble() }, 12000)
+}
+
+function closeBubble() {
+  if (!bubbleInfo) return
+  try { bubbleInfo.close() } catch (e) {}
+  bubbleInfo = null
 }
 
 function onJoinQueue() {
@@ -420,6 +573,7 @@ watch(() => props.scene.heat, (pts) => {
 
 // 监听图层开关
 watch(() => ({ ...props.layers }), () => {
+  refreshChannels()
   refreshPOIs()
   refreshRoles()
   refreshParties()
@@ -439,6 +593,9 @@ watch(() => ({ ...props.layers }), () => {
 watch(() => props.pois, refreshPOIs, { deep: true })
 watch(() => props.members, refreshRoles, { deep: true })
 watch(() => props.parties, refreshParties, { deep: true })
+watch(() => [props.channels, props.activeChannel], refreshChannels, { deep: true })
+// 进出房间会改变「只显示当前局」的过滤范围，需要重画拼局标记
+watch(() => [props.roomActive, props.roomAnchor], refreshParties, { deep: true })
 // 房间成员坐标/身份/拼局地点变化 → 重画拱桥（跟随实时位置）
 watch(() => [props.roomActive, props.roomMembers, props.roomAnchor], refreshRoomBridges, { deep: true })
 
@@ -460,9 +617,11 @@ function focusAt(lng, lat, zoom = 16) {
   map.setZoomAndCenter(zoom, [lng, lat])
 }
 
-defineExpose({ showBubbleAt, focusAt, toggleMapStyle })
+defineExpose({ showBubbleAt, focusAt, toggleMapStyle, closeBubble })
 
 onUnmounted(() => {
+  try { mapResizeObserver && mapResizeObserver.disconnect() } catch (e) {}
+  if (channelRippleTimer) { clearInterval(channelRippleTimer); channelRippleTimer = null }
   if (map) map.destroy()
 })
 </script>

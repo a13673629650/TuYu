@@ -75,6 +75,8 @@ _MIGRATIONS = [
     ("messages", "lng", "DOUBLE PRECISION"),
     ("messages", "lat", "DOUBLE PRECISION"),
     ("messages", "identity", "VARCHAR(16) DEFAULT 'passersby'"),
+    # 拼局自定义描述（发起人补充说明）
+    ("parties", "description", "TEXT DEFAULT ''"),
 ]
 
 
